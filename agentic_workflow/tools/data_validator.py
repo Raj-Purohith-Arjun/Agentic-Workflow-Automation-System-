@@ -8,6 +8,7 @@ Can be registered as a tool callable with the ExecutionAgent.
 from __future__ import annotations
 
 import logging
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -20,6 +21,36 @@ try:
     _HAS_JSONSCHEMA = True
 except ImportError:
     _HAS_JSONSCHEMA = False
+
+
+def _cents(value: Any) -> int | None:
+    """An amount as whole cents, or None if it is not a number with 2 decimals at most."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    scaled = value * 100
+    if not math.isfinite(scaled) or abs(scaled - round(scaled)) >= 1e-6:
+        return None
+    return round(scaled)
+
+
+def check_sum(data: dict[str, Any], items_field: str, total_field: str) -> tuple[bool, str]:
+    """Do the ``amount`` values of the items add up to the total, to the cent?"""
+    items = data.get(items_field)
+    if not isinstance(items, list) or not items:
+        return False, f"'{items_field}' has no items to add up"
+    amounts = [_cents(i.get("amount")) if isinstance(i, dict) else None for i in items]
+    if None in amounts:
+        return False, f"'{items_field}' has an amount that is not a valid number"
+    total = _cents(data.get(total_field))
+    if total is None:
+        return False, f"'{total_field}' is not a valid number"
+    added = sum(amounts)  # type: ignore[arg-type]
+    if added == total:
+        return True, ""
+    return False, (
+        f"'{items_field}' add up to {added / 100:.2f} "
+        f"but '{total_field}' is {total / 100:.2f}"
+    )
 
 
 @dataclass
@@ -188,7 +219,10 @@ class DataValidator:
         severity: str = rule_def.get("severity", "error")
         actual = self._get_nested(data, field_path)
 
-        passed, message = self._check(rule_type, actual, expected, field_path)
+        if rule_type == "sum_equals":
+            passed, message = check_sum(data, field_path, str(expected))
+        else:
+            passed, message = self._check(rule_type, actual, expected, field_path)
         if passed:
             return None
         return RuleViolation(field=field_path, rule=rule_type, message=message, severity=severity)
@@ -248,7 +282,8 @@ class DataValidator:
         if rule_type == "enum":
             choices = expected if isinstance(expected, list) else [expected]
             ok = actual in choices
-            return ok, "" if ok else f"'{field}'={actual!r} not in {choices}"
+            listed = ", ".join(str(c) for c in choices)
+            return ok, "" if ok else f"'{field}'='{actual}' is not one of {listed}"
 
         if rule_type == "pattern":
             if actual is None:
@@ -257,7 +292,7 @@ class DataValidator:
                 ok = bool(re.fullmatch(str(expected), str(actual)))
             except re.error as exc:
                 return False, f"Invalid pattern '{expected}': {exc}"
-            return ok, "" if ok else f"'{field}'={actual!r} doesn't match '{expected}'"
+            return ok, "" if ok else f"'{field}'='{actual}' does not match '{expected}'"
 
         if rule_type == "unique":
             if not isinstance(actual, list):
@@ -269,5 +304,5 @@ class DataValidator:
             ok = actual is not None
             return ok, "" if ok else f"'{field}' must not be null"
 
-        # Unknown rule – treat as passing (don't block on unknown rules)
-        return True, ""
+        # A rule nobody can check must not look like a pass.
+        return False, f"Unknown rule type '{rule_type}'"

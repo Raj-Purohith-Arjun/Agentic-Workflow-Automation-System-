@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from agentic_workflow.agents.base_agent import BaseAgent, LLMResponse
+from agentic_workflow.config.settings import settings
+from agentic_workflow.tools.data_validator import check_sum
 from agentic_workflow.prompts.system_prompts import SystemPrompts
 from agentic_workflow.prompts.task_prompts import TaskPrompts
 
@@ -106,7 +108,7 @@ class ValidationAgent(BaseAgent):
     """
 
     _DETERMINISTIC_RULES = frozenset(
-        {"required", "type", "min_value", "max_value", "min_length", "max_length", "enum", "pattern"}
+        {"required", "type", "min_value", "max_value", "min_length", "max_length", "enum", "pattern", "sum_equals"}
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -150,7 +152,20 @@ class ValidationAgent(BaseAgent):
             )
 
         # Delegate complex rules to the LLM
-        if complex_rules and use_llm_for_complex:
+        if complex_rules and not settings.has_llm_key:
+            rule_results.extend(
+                RuleResult(
+                    rule_id=f"unchecked_{idx + 1}",
+                    field_path=r.get("field", ""),
+                    rule_type=r.get("rule", ""),
+                    passed=False,
+                    actual_value=None,
+                    expected_value=r.get("value"),
+                    message=f"Rule '{r.get('rule')}' needs an API key to be checked",
+                )
+                for idx, r in enumerate(complex_rules)
+            )
+        elif complex_rules and use_llm_for_complex:
             user_prompt = TaskPrompts.build_validation_prompt(
                 output=output,
                 rules=complex_rules,
@@ -188,7 +203,10 @@ class ValidationAgent(BaseAgent):
         expected: Any = rule.get("value")
         actual: Any = self._get_field(output, field_path)
 
-        passed, message = self._check_rule(rule_type, actual, expected, field_path)
+        if rule_type == "sum_equals":
+            passed, message = check_sum(output, field_path, str(expected))
+        else:
+            passed, message = self._check_rule(rule_type, actual, expected, field_path)
         return RuleResult(
             rule_id=rule_id,
             field_path=field_path,
@@ -327,20 +345,5 @@ class ValidationAgent(BaseAgent):
         return ValidationReport.from_dict(data)
 
     def _build_mock_response(self, user_prompt: str) -> dict[str, Any]:
-        return {
-            "valid": True,
-            "score": 95,
-            "rule_results": [
-                {
-                    "rule_id": "r1",
-                    "field": "result",
-                    "rule_type": "custom",
-                    "passed": True,
-                    "actual_value": "ok",
-                    "expected_value": None,
-                    "message": "Mock validation passed",
-                }
-            ],
-            "summary": "Mock validation: all rules passed",
-            "suggested_corrections": {},
-        }
+        """There is no offline stand-in for judgement: nothing passes."""
+        return {"valid": False, "score": 0, "rule_results": [], "summary": "No API key"}
