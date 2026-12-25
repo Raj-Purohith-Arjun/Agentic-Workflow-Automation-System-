@@ -6,6 +6,7 @@ checkpoint/restore for fault-tolerant execution.
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -105,6 +106,14 @@ class WorkflowState:
         self.context: dict[str, Any] = {}
         self.error_message: str = ""
         self.metadata: dict[str, Any] = {}
+        self.plan: dict[str, Any] = {}
+        self.events: list[dict[str, Any]] = []
+
+    def add_event(self, event_type: str, **data: Any) -> None:
+        """Append one thing that actually happened to the run's event log."""
+        self.events.append(
+            {"seq": len(self.events) + 1, "at": _utcnow(), "type": event_type, **data}
+        )
 
     # ── Transitions ───────────────────────────────────────────────────────────
 
@@ -127,6 +136,7 @@ class WorkflowState:
             name=name,
             status=StepStatus.RUNNING,
             started_at=_utcnow(),
+            retry_count=getattr(self.step_records.get(step_id), "retry_count", 0),
         )
         self.step_records[step_id] = record
         self.updated_at = _utcnow()
@@ -226,6 +236,8 @@ class WorkflowState:
             "context": self.context,
             "error_message": self.error_message,
             "metadata": self.metadata,
+            "plan": self.plan,
+            "events": self.events,
         }
 
     @classmethod
@@ -248,6 +260,8 @@ class WorkflowState:
         state.context = data.get("context", {})
         state.error_message = data.get("error_message", "")
         state.metadata = data.get("metadata", {})
+        state.plan = data.get("plan", {})
+        state.events = data.get("events", [])
         return state
 
     # ── File persistence ──────────────────────────────────────────────────────
@@ -257,7 +271,10 @@ class WorkflowState:
         dir_path = Path(state_dir)
         dir_path.mkdir(parents=True, exist_ok=True)
         file_path = dir_path / f"{self.workflow_id}.json"
-        file_path.write_text(json.dumps(self.to_dict(), indent=2))
+        # Write then rename, so a process killed mid-write leaves the old checkpoint.
+        temp_path = dir_path / f"{self.workflow_id}.json.tmp"
+        temp_path.write_text(json.dumps(self.to_dict(), indent=2, default=str))
+        os.replace(temp_path, file_path)
         return file_path
 
     @classmethod

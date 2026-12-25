@@ -1,21 +1,23 @@
 """
-Execution agent – runs a single workflow step, calls the appropriate tool,
-and returns a structured ``StepResult``.
+Execution agent – runs a single workflow step by calling its registered tool.
+
+The step's output is always the tool's own return value. No model call is made
+here: a step succeeds or fails based on what the tool reported.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from agentic_workflow.agents.base_agent import BaseAgent, LLMResponse
 from agentic_workflow.agents.planning_agent import PlanStep
-from agentic_workflow.prompts.system_prompts import SystemPrompts
-from agentic_workflow.prompts.task_prompts import TaskPrompts
 
 logger = logging.getLogger(__name__)
+
+_REFERENCE = re.compile(r"\{\{step_(\d+)\.([\w.]+)\}\}")
 
 
 @dataclass
@@ -58,16 +60,24 @@ class StepResult:
         return self.status == "success"
 
 
-class ExecutionAgent(BaseAgent):
-    """
-    LLM-powered execution agent.
+def reported_error(output: dict[str, Any]) -> str:
+    """Return why the tool says it failed, or an empty string if it did not."""
+    if output.get("error"):
+        return str(output["error"])
+    if output.get("valid") is False:
+        messages = [v.get("message", "") for v in output.get("violations", [])]
+        return "; ".join(m for m in messages if m) or "validation failed"
+    if output.get("success") is False:
+        return "; ".join(output.get("errors", [])) or "tool reported failure"
+    if output.get("ok") is False:
+        return f"request failed with status {output.get('status_code', 'unknown')}"
+    return ""
 
-    Executes a single ``PlanStep`` by calling the appropriate tool and
-    asking the LLM to evaluate the result against the step's validation rules.
-    """
 
-    def __init__(self, tool_registry: dict[str, Any] | None = None, **kwargs: Any) -> None:
-        super().__init__(system_prompt=SystemPrompts.EXECUTOR, **kwargs)
+class ExecutionAgent:
+    """Executes a single ``PlanStep`` with the tools registered on it."""
+
+    def __init__(self, tool_registry: dict[str, Any] | None = None) -> None:
         # tool_registry maps tool name -> callable(inputs) -> dict
         self._tools: dict[str, Any] = tool_registry or {}
 
@@ -75,70 +85,45 @@ class ExecutionAgent(BaseAgent):
         """Register a tool callable under the given name."""
         self._tools[name] = callable_tool
 
+    @property
+    def tool_names(self) -> set[str]:
+        return set(self._tools)
+
     def execute(
         self,
         step: PlanStep,
         previous_outputs: dict[int, dict[str, Any]] | None = None,
     ) -> StepResult:
-        """
-        Execute ``step``, calling the registered tool and validating the output.
-
-        Parameters
-        ----------
-        step:
-            The plan step to execute.
-        previous_outputs:
-            Outputs from already-completed steps keyed by step_id.
-
-        Returns
-        -------
-        StepResult
-        """
+        """Call the step's tool and report what it returned."""
         logger.info(
             "Executing step",
             extra={"step_id": step.step_id, "tool": step.tool, "step_name": step.name},
         )
         start = time.monotonic()
-        tool_result = self._invoke_tool(step, previous_outputs or {})
-        elapsed_ms = int((time.monotonic() - start) * 1000)
-
-        user_prompt = TaskPrompts.build_execution_prompt(
-            step=step.to_dict(),
-            previous_outputs={str(k): v for k, v in (previous_outputs or {}).items()},
-            tool_result=tool_result,
+        output = self._invoke_tool(step, previous_outputs or {})
+        error = reported_error(output)
+        return StepResult(
+            step_id=step.step_id,
+            status="failure" if error else "success",
+            output=output,
+            execution_time_ms=int((time.monotonic() - start) * 1000),
+            notes=error,
         )
-        result: StepResult = self.run(user_prompt, step_id=step.step_id)
-        result.execution_time_ms = elapsed_ms
-        logger.info(
-            "Step complete",
-            extra={
-                "step_id": step.step_id,
-                "status": result.status,
-                "valid": result.validation_passed,
-            },
-        )
-        return result
-
-    # ── Tool invocation ───────────────────────────────────────────────────────
 
     def _invoke_tool(
         self,
         step: PlanStep,
         previous_outputs: dict[int, dict[str, Any]],
     ) -> dict[str, Any]:
-        """Call the tool registered for this step and return its raw output."""
-        tool_name = step.tool
-        if tool_name not in self._tools:
-            return {
-                "error": f"Tool '{tool_name}' is not registered",
-                "available_tools": list(self._tools.keys()),
-            }
+        if step.tool not in self._tools:
+            return {"error": f"Tool '{step.tool}' is not registered"}
         try:
-            resolved_inputs = self._resolve_inputs(step.inputs, previous_outputs)
-            return self._tools[tool_name](resolved_inputs)
+            inputs = self._resolve_inputs(step.inputs, previous_outputs)
+            output = self._tools[step.tool](inputs)
         except Exception as exc:  # noqa: BLE001
-            logger.exception("Tool invocation failed", extra={"tool": tool_name})
-            return {"error": str(exc)}
+            logger.warning("Tool invocation failed: %s: %s", step.tool, exc)
+            return {"error": str(exc) or type(exc).__name__}
+        return output if isinstance(output, dict) else {"result": output}
 
     def _resolve_inputs(
         self,
@@ -146,53 +131,28 @@ class ExecutionAgent(BaseAgent):
         previous_outputs: dict[int, dict[str, Any]],
     ) -> dict[str, Any]:
         """
-        Resolve ``{{step_N.field}}`` references in input values against
-        previous step outputs.
+        Resolve ``{{step_N.path.to.field}}`` references, at any depth, against
+        previous step outputs. A reference that points nowhere is an error.
         """
-        import re
 
-        ref_pattern = re.compile(r"\{\{step_(\d+)\.(.+?)\}\}")
+        def lookup(match: re.Match[str]) -> Any:
+            current: Any = previous_outputs.get(int(match.group(1)))
+            for part in match.group(2).split("."):
+                if not isinstance(current, dict) or part not in current:
+                    raise ValueError(f"Unresolved reference {match.group(0)}")
+                current = current[part]
+            return current
 
-        def _resolve_value(value: Any) -> Any:
+        def resolve(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {k: resolve(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [resolve(v) for v in value]
             if not isinstance(value, str):
                 return value
-            match = ref_pattern.fullmatch(value)
-            if match:
-                sid = int(match.group(1))
-                fld = match.group(2)
-                return (previous_outputs.get(sid) or {}).get(fld, value)
-            # partial replacement inside a larger string
-            def _replacer(m: re.Match) -> str:  # type: ignore[type-arg]
-                sid = int(m.group(1))
-                fld = m.group(2)
-                return str((previous_outputs.get(sid) or {}).get(fld, m.group(0)))
-            return ref_pattern.sub(_replacer, value)
+            whole = _REFERENCE.fullmatch(value)
+            if whole:
+                return lookup(whole)
+            return _REFERENCE.sub(lambda m: str(lookup(m)), value)
 
-        return {k: _resolve_value(v) for k, v in inputs.items()}
-
-    # ── BaseAgent interface ───────────────────────────────────────────────────
-
-    def _parse_response(self, response: LLMResponse, **kwargs: Any) -> StepResult:
-        data = response.parse_json()
-        result = StepResult.from_dict(data)
-        # Ensure step_id is correct even if LLM omits it
-        if "step_id" in kwargs:
-            result.step_id = kwargs["step_id"]
-        return result
-
-    def _build_mock_response(self, user_prompt: str) -> dict[str, Any]:
-        """Return a deterministic mock execution result."""
-        return {
-            "step_id": 1,
-            "status": "success",
-            "output": {
-                "data": "mock_output",
-                "processed": True,
-                "id": "mock-id-001",
-                "status": "created",
-            },
-            "validation_passed": True,
-            "validation_errors": [],
-            "execution_time_ms": 42,
-            "notes": "Mock execution – no API key configured",
-        }
+        return resolve(inputs)
