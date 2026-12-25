@@ -32,6 +32,7 @@ class StepStatus(str, Enum):
     FAILED = "failed"
     SKIPPED = "skipped"
     RETRYING = "retrying"
+    WAITING = "waiting"  # for a person
 
 
 @dataclass

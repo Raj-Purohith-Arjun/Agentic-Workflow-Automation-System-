@@ -1,0 +1,8 @@
+SAMPLE DOCUMENT - not a real agreement
+
+document_type: Services agreement
+parties: Northwind Sample Co and Example Supplies Ltd
+effective_date: 2027-01-01
+governing_law: England and Wales
+liability_cap: 50000 GBP
+termination_notice_days: 60

@@ -12,6 +12,7 @@ from typing import Any
 
 from agentic_workflow.agents.base_agent import BaseAgent, LLMResponse
 from agentic_workflow.config.settings import settings
+from agentic_workflow.tools.data_validator import check_sum
 from agentic_workflow.prompts.system_prompts import SystemPrompts
 from agentic_workflow.prompts.task_prompts import TaskPrompts
 
@@ -107,7 +108,7 @@ class ValidationAgent(BaseAgent):
     """
 
     _DETERMINISTIC_RULES = frozenset(
-        {"required", "type", "min_value", "max_value", "min_length", "max_length", "enum", "pattern"}
+        {"required", "type", "min_value", "max_value", "min_length", "max_length", "enum", "pattern", "sum_equals"}
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -202,7 +203,10 @@ class ValidationAgent(BaseAgent):
         expected: Any = rule.get("value")
         actual: Any = self._get_field(output, field_path)
 
-        passed, message = self._check_rule(rule_type, actual, expected, field_path)
+        if rule_type == "sum_equals":
+            passed, message = check_sum(output, field_path, str(expected))
+        else:
+            passed, message = self._check_rule(rule_type, actual, expected, field_path)
         return RuleResult(
             rule_id=rule_id,
             field_path=field_path,

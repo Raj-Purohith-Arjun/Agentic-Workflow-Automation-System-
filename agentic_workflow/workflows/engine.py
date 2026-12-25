@@ -12,6 +12,7 @@ Key features
 * Per-step retry logic (configurable attempts + back-off)
 * Validation gate: each step output is validated before proceeding
 * Independent steps run in parallel, under one workflow timeout
+* A human_approval step pauses the run until someone answers
 * The plan and every step are checkpointed (file backend), so a run can resume
 * Observability: structured logging at every transition
 """
@@ -37,8 +38,16 @@ from agentic_workflow.workflows.state import (
 
 logger = logging.getLogger(__name__)
 
+# Built into the engine: it pauses the run until resume() is given an answer.
+APPROVAL_TOOL = "human_approval"
+
 # Default tool descriptors injected into planning prompts
 _DEFAULT_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": APPROVAL_TOOL,
+        "description": "Pause the run until a person approves or rejects",
+        "parameters": {"(any)": "what the person should see before answering"},
+    },
     {
         "name": "api_client",
         "description": "Make HTTP requests to external REST APIs",
@@ -170,9 +179,14 @@ class WorkflowEngine:
 
         return state
 
-    def resume(self, workflow_id: str) -> WorkflowState | None:
+    def resume(
+        self, workflow_id: str, approved: bool | None = None
+    ) -> WorkflowState | None:
         """
-        Continue a failed or interrupted run from its checkpoint.
+        Continue a failed, interrupted or paused run from its checkpoint.
+
+        A run paused for approval needs ``approved``: True continues it, False
+        cancels it, and None leaves it paused.
 
         The saved plan is used as it is, and finished steps are not run again.
         Returns the updated state, or None if no checkpoint is found.
@@ -194,7 +208,35 @@ class WorkflowEngine:
 
         plan = WorkflowPlan.from_dict(state.plan)
         check_plan(plan, self._known_tools())
-        unfinished = set(state.step_records) - state.completed_step_ids
+
+        waiting = sorted(
+            step_id
+            for step_id, record in state.step_records.items()
+            if record.status == StepStatus.WAITING and state.status == WorkflowStatus.PAUSED
+        )
+        if approved is not None and not waiting:
+            raise ValueError("This run is not waiting for an approval")
+        if waiting:
+            if approved is None:
+                return state
+            step_id = waiting[0]
+            state.add_event("approval_answered", step_id=step_id, approved=approved)
+            state.record_step_complete(
+                step_id,
+                {"approved": approved},
+                approved,
+                [] if approved else ["Rejected by the approver"],
+            )
+            if not approved:
+                state.step_records[step_id].error = "Rejected by the approver"
+                self._finish(state, WorkflowStatus.CANCELLED, f"Step {step_id} was rejected")
+                return state
+
+        unfinished = {
+            step_id
+            for step_id, record in state.step_records.items()
+            if record.status != StepStatus.WAITING or len(waiting) < 2
+        } - state.completed_step_ids
         for step_id in unfinished:
             del state.step_records[step_id]
         state.error_message = ""
@@ -224,7 +266,21 @@ class WorkflowEngine:
         return plan
 
     def _known_tools(self) -> set[str]:
-        return self._executor.tool_names
+        return self._executor.tool_names | {APPROVAL_TOOL}
+
+    def _request_approval(self, state: WorkflowState, step: PlanStep) -> str:
+        """Mark a step as waiting for a person. Returns an error if it cannot ask."""
+        state.record_step_start(step.step_id, step.name)
+        try:
+            request = self._executor._resolve_inputs(step.inputs, state.step_outputs)
+        except ValueError as exc:
+            state.record_step_failure(step.step_id, str(exc))
+            state.add_event("step_failed", step_id=step.step_id, error=str(exc))
+            return f"Step {step.step_id} '{step.name}' failed: {exc}; aborting"
+        state.step_records[step.step_id].status = StepStatus.WAITING
+        state.add_event("approval_requested", step_id=step.step_id, request=request)
+        self._checkpoint(state)
+        return ""
 
     def _finish(self, state: WorkflowState, status: WorkflowStatus, error: str = "") -> None:
         state.error_message = error
@@ -262,7 +318,14 @@ class WorkflowEngine:
                 done = state.completed_step_ids
             if not failure:
                 for step in plan.get_ready_steps(done):
+                    record = state.step_records.get(step.step_id)
+                    if record and record.status == StepStatus.WAITING:
+                        continue
                     if step.step_id in running or launched >= self._max_steps:
+                        continue
+                    if step.tool == APPROVAL_TOOL:
+                        with lock:
+                            failure = failure or self._request_approval(state, step)
                         continue
                     launched += 1
                     running[step.step_id] = step
@@ -294,6 +357,13 @@ class WorkflowEngine:
                     failure = failure or (
                         f"Step {step.step_id} '{step.name}' failed: {record.error}; aborting"
                     )
+
+        waiting = any(r.status == StepStatus.WAITING for r in state.step_records.values())
+        if waiting and not failure:
+            state.transition(WorkflowStatus.PAUSED)
+            state.add_event("run_paused")
+            self._checkpoint(state)
+            return
 
         if not failure and state.completed_step_ids >= {s.step_id for s in plan.steps}:
             self._finish(state, WorkflowStatus.COMPLETED)

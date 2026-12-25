@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from agentic_workflow.agents.base_agent import BaseAgent, LLMResponse
+from agentic_workflow.config.settings import settings
 from agentic_workflow.prompts.system_prompts import SystemPrompts
 from agentic_workflow.prompts.task_prompts import TaskPrompts
 
@@ -125,8 +126,9 @@ class PlanningAgent(BaseAgent):
     ``WorkflowPlan`` with ordered, dependency-linked steps.
     """
 
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(self, offline: bool = False, **kwargs: Any) -> None:
         super().__init__(system_prompt=SystemPrompts.PLANNER, **kwargs)
+        self.offline = offline or not settings.has_llm_key
 
     def plan(
         self,
@@ -151,6 +153,13 @@ class PlanningAgent(BaseAgent):
         WorkflowPlan
         """
         logger.info("Planning workflow", extra={"objective": objective[:120]})
+        if self.offline:
+            # Imported here: the fixed plans depend on the workflow definitions.
+            from agentic_workflow.offline_plans import offline_plan
+
+            fixed = offline_plan(objective, context)
+            if fixed:
+                return WorkflowPlan.from_dict(fixed)
         user_prompt = TaskPrompts.build_planning_prompt(
             objective=objective,
             tools=available_tools,

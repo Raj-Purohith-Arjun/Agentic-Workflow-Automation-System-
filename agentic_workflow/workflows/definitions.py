@@ -1,9 +1,8 @@
 """
 Built-in workflow definitions.
 
-Each definition is a dictionary that can be passed to
-``WorkflowEngine.run()`` as ``context`` to pre-seed the workflow with
-domain-specific knowledge.  They are also used as showcase examples.
+Each definition holds the objective, context and record rules of one workflow.
+The fixed offline plans are in ``agentic_workflow/offline_plans.py``.
 """
 
 from __future__ import annotations
@@ -34,7 +33,8 @@ INVOICE_PROCESSING: dict[str, Any] = {
             {"field": "vendor_id", "rule": "required"},
             {"field": "total_amount", "rule": "min_value", "value": 0},
             {"field": "currency", "rule": "enum", "value": ["USD", "EUR", "GBP", "JPY"]},
-            {"field": "due_date", "rule": "pattern", "value": r"\d{4}-\d{2}-\d{2}"},
+            {"field": "due_date", "rule": "pattern", "value": "[0-9]{4}-[0-9]{2}-[0-9]{2}"},
+            {"field": "line_items", "rule": "sum_equals", "value": "total_amount"},
         ]
     },
 }
@@ -55,14 +55,6 @@ DOCUMENT_REVIEW: dict[str, Any] = {
     "context": {
         "domain": "legal_compliance",
         "compliance_rules_url": "https://api.compliance.example.com/v1/rules",
-    },
-    "validation_rules": {
-        "document": [
-            {"field": "document_type", "rule": "required"},
-            {"field": "parties", "rule": "min_length", "value": 1},
-            {"field": "effective_date", "rule": "required"},
-            {"field": "confidence", "rule": "min_value", "value": 0.7},
-        ]
     },
 }
 
@@ -115,14 +107,6 @@ DATA_PIPELINE: dict[str, Any] = {
             "https://api.source2.example.com/v1/exports",
         ],
         "warehouse_api": "https://dw.example.com/v1/ingest",
-    },
-    "validation_rules": {
-        "record": [
-            {"field": "id", "rule": "required"},
-            {"field": "timestamp", "rule": "required"},
-            {"field": "record_count", "rule": "min_value", "value": 0},
-            {"field": "checksum", "rule": "required"},
-        ]
     },
 }
 
