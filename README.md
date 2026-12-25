@@ -1,6 +1,9 @@
 # Agentic Workflow Automation
 
 [![website: live](https://img.shields.io/badge/website-live-brightgreen)](https://raj-purohith-arjun.github.io/portfolio/workflow-automation/)
+[![CI](https://img.shields.io/github/actions/workflow/status/Raj-Purohith-Arjun/Agentic-Workflow-Automation-System-/ci.yml?branch=main&label=CI)](https://github.com/Raj-Purohith-Arjun/Agentic-Workflow-Automation-System-/actions/workflows/ci.yml)
+[![python: 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/downloads/)
+[![license: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
 Runs a business task as a plan of dependent steps and checks the result of each one. A failed check stops the run, and a person can be asked before anything important happens.
 
