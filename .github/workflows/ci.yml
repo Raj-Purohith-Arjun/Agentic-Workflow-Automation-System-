@@ -23,3 +23,4 @@ jobs:
       - run: pip install -r requirements.txt
       - run: pytest
       - run: python main.py
+      - run: python main.py export-demos demo-runs
