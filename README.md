@@ -1,5 +1,7 @@
 # Agentic Workflow Automation
 
+[![website: live](https://img.shields.io/badge/website-live-brightgreen)](https://raj-purohith-arjun.github.io/portfolio/workflow-automation/)
+
 Runs a business task as a plan of dependent steps and checks the result of each one. A failed check stops the run, and a person can be asked before anything important happens.
 
 ```mermaid
