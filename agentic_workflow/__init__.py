@@ -1,9 +1,8 @@
 """
 Agentic Workflow Automation System
 ===================================
-An LLM-driven agent system that automates multi-step business workflows,
-dynamically planning tasks, calling external APIs, and validating outputs
-against structured rules.
+Runs multi-step business workflows: plan the steps, call the tools, and check
+every result against rules. The AI planner needs an API key.
 """
 
 from agentic_workflow.agents import PlanningAgent, ExecutionAgent, ValidationAgent

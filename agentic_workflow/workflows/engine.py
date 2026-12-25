@@ -81,7 +81,7 @@ _DEFAULT_TOOLS: list[dict[str, Any]] = [
 
 class WorkflowEngine:
     """
-    Central orchestrator for LLM-driven workflow automation.
+    Central orchestrator for workflow runs.
 
     Usage
     -----

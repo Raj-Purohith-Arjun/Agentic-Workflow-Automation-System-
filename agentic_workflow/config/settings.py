@@ -3,8 +3,7 @@ Settings / configuration management.
 
 Reads from environment variables (and an optional .env file).
 All settings have sensible defaults so the system works out-of-the-box
-without a live OpenAI key (the LLM layer gracefully falls back to a mock
-when the key is absent).
+without a live OpenAI key (the planner then uses a fixed plan).
 """
 
 from __future__ import annotations
